@@ -105,7 +105,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                             padding: EdgeInsets.all(logoSize * 0.15),
                             decoration: BoxDecoration(
                               color: CupertinoColors.white,
-                              borderRadius: BorderRadius.circular(20),
+                              borderRadius: BorderRadius.circular(10),
                               boxShadow: [
                                 BoxShadow(
                                   color: CupertinoColors.black.withValues(alpha: 0.3),

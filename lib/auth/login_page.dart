@@ -1,3 +1,4 @@
+// lib/auth/login_page.dart
 import 'package:flutter/cupertino.dart';
 import 'package:hive/hive.dart';
 import 'package:local_auth/local_auth.dart';
@@ -15,9 +16,85 @@ class _LoginPageState extends State<LoginPage> {
   final LocalAuthentication auth = LocalAuthentication();
   String msg = "";
   bool hidePassword = true;
-  final box = Hive.box("database");
+  bool _isBiometricAvailable = false;
+  bool _biometricsEnabled = false;
+  bool _hasFaceID = false;
+
+  final databaseBox = Hive.box("database");
+  final walletBox = Hive.box("walletBox");
+
   final TextEditingController _username = TextEditingController();
   final TextEditingController _password = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _checkSettings();
+  }
+
+  Future<void> _checkSettings() async {
+    // Check if biometrics are enabled in settings
+    final biometricsEnabled = databaseBox.get("biometrics") ?? false;
+
+    // Check if device supports biometrics
+    final bool canAuthenticateWithBiometrics = await auth.canCheckBiometrics;
+    final bool isDeviceSupported = await auth.isDeviceSupported();
+    final bool isAvailable = canAuthenticateWithBiometrics || isDeviceSupported;
+
+    // Detect if Face ID is available
+    bool hasFaceID = false;
+    if (isAvailable) {
+      final List<BiometricType> availableBiometrics =
+          await auth.getAvailableBiometrics();
+      hasFaceID = availableBiometrics.contains(BiometricType.face);
+    }
+
+    setState(() {
+      _biometricsEnabled = biometricsEnabled;
+      _isBiometricAvailable = isAvailable;
+      _hasFaceID = hasFaceID;
+    });
+
+    // Auto-login with biometrics if enabled
+    if (biometricsEnabled && isAvailable && mounted) {
+      Future.delayed(const Duration(milliseconds: 500), () {
+        if (mounted) {
+          _authenticateWithBiometrics();
+        }
+      });
+    }
+  }
+
+  Future<void> _authenticateWithBiometrics() async {
+    try {
+      final bool didAuthenticate = await auth.authenticate(
+        localizedReason: _hasFaceID
+            ? 'Use Face ID to log in to QuickPay'
+            : 'Use Touch ID to log in to QuickPay',
+        options: const AuthenticationOptions(
+          biometricOnly: false, // allow passcode fallback on iOS
+          stickyAuth: true,
+        ),
+      );
+
+      if (didAuthenticate) {
+        if (mounted) {
+          Navigator.pushReplacement(
+            context,
+            CupertinoPageRoute(builder: (context) => const HomePage()),
+          );
+        }
+      } else {
+        setState(() {
+          msg = "Authentication cancelled";
+        });
+      }
+    } catch (e) {
+      setState(() {
+        msg = "Biometric error: ${e.toString()}";
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -94,8 +171,8 @@ class _LoginPageState extends State<LoginPage> {
                         child: CupertinoButton.filled(
                           child: const Text('Sign In'),
                           onPressed: () {
-                            if (_username.text.trim() == box.get("username") &&
-                                _password.text.trim() == box.get("password")) {
+                            if (_username.text.trim() == databaseBox.get("username") &&
+                                _password.text.trim() == databaseBox.get("password")) {
                               setState(() {
                                 msg = "";
                               });
@@ -111,67 +188,100 @@ class _LoginPageState extends State<LoginPage> {
                           },
                         ),
                       ),
-                      const SizedBox(height: 16),
-                      if (box.get("biometrics") == true)
-                        CupertinoButton(
-                          child: Column(
+
+                      // Biometric Login Button - ONLY SHOW IF ENABLED IN SETTINGS
+                      if (_biometricsEnabled && _isBiometricAvailable) ...[
+                        const SizedBox(height: 20),
+                        Container(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          decoration: BoxDecoration(
+                            border: Border(
+                              top: BorderSide(color: CupertinoColors.systemGrey5),
+                              bottom: BorderSide(color: CupertinoColors.systemGrey5),
+                            ),
+                          ),
+                          child: Row(
                             children: [
-                              Icon(CupertinoIcons.person_crop_circle, size: 50, color: CupertinoColors.activeBlue),
-                              SizedBox(height: 8),
-                              Text('Face ID', style: TextStyle(fontWeight: FontWeight.w600)),
+                              Expanded(
+                                child: CupertinoButton(
+                                  padding: const EdgeInsets.symmetric(vertical: 12),
+                                  onPressed: _authenticateWithBiometrics,
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        _hasFaceID
+                                            ? CupertinoIcons.person_crop_circle
+                                            : CupertinoIcons.circle_grid_hex_fill,
+                                        size: 24,
+                                        color: CupertinoColors.activeBlue,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        _hasFaceID
+                                            ? 'Login with Face ID'
+                                            : 'Login with Touch ID',
+                                        style: const TextStyle(
+                                          color: CupertinoColors.activeBlue,
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ],
                           ),
-                          onPressed: () async {
-                            try {
-                              final bool canAuthenticate = await auth.canCheckBiometrics ||
-                                  await auth.isDeviceSupported();
-
-                              if (!canAuthenticate) {
-                                setState(() {
-                                  msg = "Biometrics not available";
-                                });
-                                return;
-                              }
-
-                              final bool didAuthenticate = await auth.authenticate(
-                                localizedReason: 'Please authenticate to login to your local account',
-                                options: const AuthenticationOptions(
-                                  biometricOnly: true,
-                                ),
-                              );
-
-                              if (didAuthenticate) {
-                                if (mounted) {
-                                  Navigator.pushReplacement(
-                                    context,
-                                    CupertinoPageRoute(builder: (context) => const HomePage()),
-                                  );
-                                }
-                              } else {
-                                setState(() {
-                                  msg = "Authentication Failed";
-                                });
-                              }
-                            } catch (e) {
-                              setState(() {
-                                msg = "Error: ${e.toString()}";
-                              });
-                            }
-                          },
                         ),
+                      ],
+
                       const SizedBox(height: 16),
                       CupertinoButton(
                         padding: EdgeInsets.zero,
-                        child: const Text('Reset Data', style: TextStyle(color: CupertinoColors.destructiveRed)),
+                        child: const Text('Reset All Data',
+                          style: TextStyle(
+                            color: CupertinoColors.destructiveRed,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                         onPressed: () async {
-                          // Show confirmation dialog first (no biometric needed)
+                          // If biometrics is enabled, verify first before showing reset dialog
+                          if (_biometricsEnabled && _isBiometricAvailable) {
+                            try {
+                              final bool verified = await auth.authenticate(
+                                localizedReason: _hasFaceID
+                                    ? 'Verify with Face ID to reset all data'
+                                    : 'Verify with Touch ID to reset all data',
+                                options: const AuthenticationOptions(
+                                  biometricOnly: false,
+                                  stickyAuth: true,
+                                ),
+                              );
+                              if (!verified) return; // cancelled or failed, stop
+                            } catch (e) {
+                              setState(() {
+                                msg = "Biometric error: ${e.toString()}";
+                              });
+                              return;
+                            }
+                          }
+
+                          // Show confirmation dialog
+                          if (!mounted) return;
                           showCupertinoDialog(
                             context: context,
                             builder: (dialogContext) {
                               return CupertinoAlertDialog(
                                 title: const Text("Reset All Data"),
                                 content: const Text(
-                                    "Are you sure you want to delete all registered local data? This action cannot be undone."),
+                                    "Are you sure you want to delete ALL data?\n\n"
+                                        "• Username & Password\n"
+                                        "• Biometric settings\n"
+                                        "• Notification settings\n"
+                                        "• Wallet balance (reset to ₱1,000)\n\n"
+                                        "This action cannot be undone."
+                                ),
                                 actions: [
                                   CupertinoDialogAction(
                                     child: const Text('Cancel'),
@@ -181,32 +291,23 @@ class _LoginPageState extends State<LoginPage> {
                                   ),
                                   CupertinoDialogAction(
                                     isDestructiveAction: true,
-                                    child: const Text('Delete All Data'),
+                                    child: const Text('Reset Everything'),
                                     onPressed: () async {
-                                      try {
-                                        // Close dialog
-                                        Navigator.pop(dialogContext);
+                                      Navigator.pop(dialogContext);
 
-                                        // Delete all data
-                                        await box.delete("username");
-                                        await box.delete("password");
-                                        await box.delete("biometrics");
+                                      // Reset all data
+                                      await databaseBox.delete("username");
+                                      await databaseBox.delete("password");
+                                      await databaseBox.delete("biometrics");
+                                      await walletBox.put("balance", 1000.00);
+                                      await walletBox.put("biometricEnabled", false);
+                                      await walletBox.put("notificationsEnabled", true);
 
-                                        // Navigate to signup page
-                                        if (mounted) {
-                                          Navigator.pushReplacement(
-                                            context,
-                                            CupertinoPageRoute(
-                                                builder: (context) => const SignupPage()),
-                                          );
-                                        }
-                                      } catch (e) {
-                                        // Show error if something goes wrong
-                                        if (mounted) {
-                                          setState(() {
-                                            msg = "Error resetting data: ${e.toString()}";
-                                          });
-                                        }
+                                      if (mounted) {
+                                        Navigator.pushReplacement(
+                                          context,
+                                          CupertinoPageRoute(builder: (context) => const SignupPage()),
+                                        );
                                       }
                                     },
                                   ),
@@ -236,4 +337,3 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 }
-
